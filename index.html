@@ -343,7 +343,7 @@ textarea{min-height:82px;resize:vertical}
   backdrop-filter:blur(14px);
   border-top:1px solid var(--line);
   padding:7px max(7px,env(safe-area-inset-left)) calc(7px + env(safe-area-inset-bottom));
-  display:grid;grid-template-columns:repeat(5,1fr);
+  display:grid;grid-template-columns:repeat(6,1fr);
 }
 
 .nav button{border:0;background:transparent;color:var(--muted);font-size:10px;font-weight:700;padding:7px 2px;border-radius:12px}
@@ -429,6 +429,21 @@ textarea{min-height:82px;resize:vertical}
 
 .clickable{cursor:pointer}
 
+.amountchip{border:1px dashed var(--accent-soft-border);background:var(--accent-soft-bg);color:var(--accent-soft-text);border-radius:10px;padding:6px 10px;font-weight:800;font-size:14px;white-space:nowrap}
+.fixgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fixstat{background:var(--bg-soft);border:1px solid var(--line);border-radius:14px;padding:11px 12px}
+.fixstat .l{font-size:11px;color:var(--muted);font-weight:650}
+.fixstat .v{font-size:18px;font-weight:800;margin-top:4px}
+.fixgroup{margin-top:12px}
+.fixgrouphead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.fixgrouphead .t{display:flex;align-items:center;font-weight:800;font-size:16px}
+.fixgrouphead .s{font-size:12px;color:var(--muted);font-weight:700;text-align:right}
+.dashfix{cursor:pointer;margin-bottom:14px}
+.dashfix .big{font-size:26px;font-weight:800;margin-top:4px}
+.searchbar{position:sticky;top:-18px;background:var(--card);padding:4px 0 10px;z-index:2}
+.searchgroup{margin:14px 0 6px;font-size:12px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.row.dimmed{opacity:.6}
+
 .hidden{display:none!important}
 
 @media(max-width:760px){
@@ -447,7 +462,7 @@ textarea{min-height:82px;resize:vertical}
 @media(min-width:900px){
   .nav{
     position:sticky;top:0;bottom:auto;max-width:1100px;margin:auto;border:0;
-    background:transparent;backdrop-filter:none;grid-template-columns:repeat(5,1fr);
+    background:transparent;backdrop-filter:none;grid-template-columns:repeat(6,1fr);
     padding:0 14px 10px;
   }
   .nav button{background:var(--card);border:1px solid var(--line);border-radius:12px}
@@ -469,6 +484,7 @@ textarea{min-height:82px;resize:vertical}
       <small>einfach. übersichtlich. aktuell.</small>
     </div>
     <div class="top-actions">
+      <button class="iconbtn" onclick="openSearch()" title="Suche">🔍</button>
       <button class="iconbtn" onclick="toggleThemeQuick()" id="themeQuickBtn" title="Darstellung wechseln">◐</button>
       <button class="iconbtn" onclick="openSettings()">⚙</button>
     </div>
@@ -481,6 +497,7 @@ textarea{min-height:82px;resize:vertical}
 <section id="page-dashboard" class="page active"></section>
 <section id="page-entry" class="page"></section>
 <section id="page-calendar" class="page"></section>
+<section id="page-fixed" class="page"></section>
 <section id="page-analysis" class="page"></section>
 <section id="page-lists" class="page"></section>
 </main>
@@ -500,9 +517,14 @@ const LEGACY_KEYS=['finanzplan_v2','finanzplan_v1'];
 
 const defaultCats=[
   'Wohnen','Lebensmittel','Mobilität','Auto','Versicherung','Freizeit',
-  'Gesundheit','Haushalt','Urlaub','Kleidung','Abos','Steuern','Gehalt','Sonstiges'
+  'Gesundheit','Haushalt','Urlaub','Kleidung','Abos','Steuern','Gehalt','Sonstiges',
+  'Golf','Spenden','Haus','Handy'
 ];
 
+/* Kategorien, die einmalig in bestehende Daten ergänzt werden (nur wenn Name noch nicht vorhanden) */
+const seedCatsV4=['Golf','Spenden','Haus','Handy'];
+
+let migrationDirty=false;
 let state=loadState();
 let pendingRecurringEdit=null;
 let catChartInstance=null;
@@ -520,7 +542,9 @@ function loadUiPrefs(){
       analysisPeriod: p.analysisPeriod || 'month',
       analysisType: p.analysisType || 'all',
       analysisFixed: !!p.analysisFixed,
-      analysisCats: Array.isArray(p.analysisCats) ? p.analysisCats : []
+      analysisCats: Array.isArray(p.analysisCats) ? p.analysisCats : [],
+      analysisLevel: p.analysisLevel==='parent' ? 'parent' : 'cat',
+      fixLevel: p.fixLevel==='parent' ? 'parent' : 'cat'
     };
   }catch(e){ return {}; }
 }
@@ -531,7 +555,9 @@ function saveUiPrefs(){
       analysisPeriod:ui.analysisPeriod,
       analysisType:ui.analysisType,
       analysisFixed:ui.analysisFixed,
-      analysisCats:ui.analysisCats
+      analysisCats:ui.analysisCats,
+      analysisLevel:ui.analysisLevel,
+      fixLevel:ui.fixLevel
     }));
   }catch(e){}
 }
@@ -544,6 +570,9 @@ let ui=Object.assign({
   analysisCats:[],
   analysisType:'all',
   analysisFixed:false,
+  analysisLevel:'cat',
+  fixLevel:'cat',
+  searchQuery:'',
   calSelectedDay:null
 }, loadUiPrefs());
 
@@ -632,17 +661,26 @@ function id(){
 }
 
 function loadState(){
+  let raw=null;
   try{
-    let raw=localStorage.getItem(KEY);
+    raw=localStorage.getItem(KEY);
     if(!raw){
       for(const lk of LEGACY_KEYS){
         const legacy=localStorage.getItem(lk);
         if(legacy){ raw=legacy; break; }
       }
     }
+    /* Sicherheitskopie der bisherigen Daten vor der ersten Migration auf diese Version */
+    if(raw && !localStorage.getItem('finanzplan_backup_vor_v4')){
+      localStorage.setItem('finanzplan_backup_vor_v4', raw);
+    }
     const s=JSON.parse(raw);
     return normalize(s||{});
   }catch(e){
+    /* Beschädigte Daten niemals stillschweigend überschreiben: Rohdaten sichern */
+    try{
+      if(raw) localStorage.setItem('finanzplan_backup_beschaedigt_'+Date.now(), raw);
+    }catch(e2){}
     return normalize({});
   }
 }
@@ -651,10 +689,32 @@ function normalize(s){
 
   const cats = Array.isArray(s.categories) && s.categories.length
     ? s.categories.map(c=>{
-        if(typeof c==='string') return {id:id(),name:c,budget:0,color:''};
-        return {id:c.id||id(), name:c.name||'Kategorie', budget:Number(c.budget)||0, color:c.color||''};
+        if(typeof c==='string') return {id:id(),name:c,budget:0,color:'',parentId:''};
+        return {id:c.id||id(), name:c.name||'Kategorie', budget:Number(c.budget)||0, color:c.color||'', parentId:c.parentId||''};
       })
-    : defaultCats.map(name=>({id:id(),name,budget:0,color:''}));
+    : defaultCats.map(name=>({id:id(),name,budget:0,color:'',parentId:''}));
+
+  const flags = Object.assign({}, s.flags||{});
+
+  /* Einmalige Ergänzung neuer Standardkategorien in bestehenden Daten */
+  if(!flags.seedCatsV4){
+    for(const nm of seedCatsV4){
+      if(!cats.some(c=>String(c.name).trim().toLowerCase()===nm.toLowerCase())){
+        cats.push({id:id(), name:nm, budget:0, color:'', parentId:''});
+      }
+    }
+    flags.seedCatsV4=true;
+    migrationDirty=true;
+  }
+
+  const parents = Array.isArray(s.parents) ? s.parents.map(p=>({
+    id:p.id||id(), name:p.name||'Oberkategorie', color:p.color||''
+  })) : [];
+
+  /* Verweise auf nicht mehr vorhandene Oberkategorien bereinigen */
+  for(const c of cats){
+    if(c.parentId && !parents.some(p=>p.id===c.parentId)) c.parentId='';
+  }
 
   const recurring = Array.isArray(s.recurring) ? s.recurring.map(r=>({
     id:r.id||id(),
@@ -757,7 +817,9 @@ function normalize(s){
     goals,
     reserves,
     reserveEntries,
-    specialAccounts
+    specialAccounts,
+    parents,
+    flags
   };
 }
 
@@ -895,6 +957,7 @@ function navRender(){
     ['dashboard','⌂','Übersicht'],
     ['entry','＋','Erfassen'],
     ['calendar','□','Kalender'],
+    ['fixed','▤','Fixkosten'],
     ['analysis','◫','Auswertung'],
     ['lists','☰','Verwaltung']
   ];
@@ -917,6 +980,7 @@ function render(){
   renderDashboard();
   renderEntry();
   renderCalendar();
+  renderFixed();
   renderAnalysis();
   renderLists();
 
@@ -956,50 +1020,45 @@ function amountAt(tpl,date){
   return cur;
 }
 
+/* Alle Fälligkeitstermine einer Vorlage im Zeitraum a..b (inklusive), unter Beachtung des Enddatums.
+   Monatsbasierte Rhythmen werden immer vom Startdatum aus berechnet (kein Abdriften, z. B. bei dem 31.). */
 function occurrenceDates(tpl,a,b){
   const out=[];
-  let cur=dateObj(tpl.startDate);
+  const rec=tpl.recurrence;
+  if(rec==='manual') return out;
+
   const hardEnd = tpl.endDate && tpl.endDate<b ? tpl.endDate : b;
-  const end=dateObj(hardEnd);
-  const from=dateObj(a);
+  if(hardEnd<a || tpl.startDate>hardEnd) return out;
 
-  if(tpl.recurrence==='manual') return out;
-
-  if(cur<from){
-    if(tpl.recurrence==='daily'){
-      cur=new Date(from);
-    }else if(tpl.recurrence==='weekly'){
-      const diff=Math.floor((from-cur)/86400000);
-      cur.setDate(cur.getDate()+Math.ceil(diff/7)*7);
-    }else if(tpl.recurrence==='monthly' || tpl.recurrence==='quarterly'){
-      let months=(from.getFullYear()-cur.getFullYear())*12+from.getMonth()-cur.getMonth();
-      const step=tpl.recurrence==='quarterly'?3:1;
-      months=Math.floor(months/step)*step;
-      cur=dateObj(addMonths(tpl.startDate,months));
-      while(cur<from){ cur=dateObj(addMonths(iso(cur),step)); }
-    }else if(tpl.recurrence==='yearly'){
-      let years=from.getFullYear()-cur.getFullYear();
-      cur=dateObj(`${cur.getFullYear()+Math.max(0,years)}-${String(cur.getMonth()+1).padStart(2,'0')}-${String(cur.getDate()).padStart(2,'0')}`);
-      if(cur<from){
-        cur=dateObj(`${cur.getFullYear()+1}-${String(cur.getMonth()+1).padStart(2,'0')}-${String(cur.getDate()).padStart(2,'0')}`);
-      }
+  if(rec==='daily' || rec==='weekly'){
+    const stepDays = rec==='daily' ? 1 : 7;
+    const from=dateObj(a), end=dateObj(hardEnd);
+    let cur=dateObj(tpl.startDate);
+    if(cur<from){
+      const diff=Math.round((from-cur)/86400000);
+      cur.setDate(cur.getDate()+Math.ceil(diff/stepDays)*stepDays);
     }
+    let guard=0;
+    while(cur<=end && guard++<5000){
+      out.push(iso(cur));
+      cur.setDate(cur.getDate()+stepDays);
+    }
+    return out;
   }
 
+  const step = rec==='monthly' ? 1 : rec==='quarterly' ? 3 : rec==='halfyearly' ? 6 : rec==='yearly' ? 12 : 0;
+  if(!step) return out;
+
+  const sd=dateObj(tpl.startDate), fd=dateObj(a);
+  const monthsDiff=(fd.getFullYear()-sd.getFullYear())*12 + fd.getMonth()-sd.getMonth();
+  let k=Math.max(0, Math.floor(monthsDiff/step)-1);
   let guard=0;
-  while(cur<=end && guard++<5000){
-    if(cur>=from) out.push(iso(cur));
-
-    if(tpl.recurrence==='daily'){ cur.setDate(cur.getDate()+1); }
-    else if(tpl.recurrence==='weekly'){ cur.setDate(cur.getDate()+7); }
-    else if(tpl.recurrence==='monthly'){ cur=dateObj(addMonths(iso(cur),1)); }
-    else if(tpl.recurrence==='quarterly'){ cur=dateObj(addMonths(iso(cur),3)); }
-    else if(tpl.recurrence==='yearly'){
-      const m=cur.getMonth()+1, d=cur.getDate();
-      cur=new Date(cur.getFullYear()+1,m-1,d);
-    }else{ break; }
+  while(guard++<5000){
+    const d=addMonths(tpl.startDate, k*step);
+    if(d>hardEnd) break;
+    if(d>=a) out.push(d);
+    k++;
   }
-
   return out;
 }
 
@@ -1049,6 +1108,7 @@ function monthlyEquivalent(r){
     case'weekly': return a*52/12;
     case'monthly': return a;
     case'quarterly': return a/3;
+    case'halfyearly': return a/6;
     case'yearly': return a/12;
     case'manual': return a*(Number(r.annualOccurrences)||0)/12;
     default: return 0;
@@ -1058,8 +1118,46 @@ function monthlyEquivalent(r){
 function recurringLabel(r){
   return ({
     daily:'täglich',weekly:'wöchentlich',monthly:'monatlich',
-    quarterly:'vierteljährlich',yearly:'jährlich',manual:'unregelmäßig / manuell'
+    quarterly:'vierteljährlich',halfyearly:'halbjährlich',yearly:'jährlich',manual:'unregelmäßig / manuell'
   })[r.recurrence]||'einmalig';
+}
+
+/* ---------- Fixkosten-Berechnung ---------- */
+
+/* Fixe Ausgabe, die heute läuft (gestartet, nicht beendet) */
+function isFixedExpenseActive(r){
+  const t=today();
+  return r.type==='expense' && !!r.fixed && r.active!==false && r.startDate<=t && !(r.endDate && r.endDate<t);
+}
+
+function fixedExpenseTemplates(){
+  return state.recurring.filter(r=>r.type==='expense' && r.fixed && r.active!==false);
+}
+
+/* Durchschnittliche Fixkosten pro Monat (nicht-monatliche Posten anteilig) */
+function fixedAvgMonthly(){
+  return sum(state.recurring.filter(isFixedExpenseActive), monthlyEquivalent);
+}
+
+function fixedIncomeAvgMonthly(){
+  const t=today();
+  return sum(state.recurring.filter(r=>r.type==='income' && r.fixed && r.active!==false && r.startDate<=t && !(r.endDate && r.endDate<t)), monthlyEquivalent);
+}
+
+/* Tatsächlich fällige Fixkosten in einem Zeitraum (nur Posten mit festem Termin) */
+function fixedDueBetween(a,b){
+  let total=0;
+  for(const r of fixedExpenseTemplates()){
+    for(const d of occurrenceDates(r,a,b)) total+=amountAt(r,d);
+  }
+  return total;
+}
+
+/* Kurzer Hinweis-Chip zur Häufigkeit für Buchungszeilen */
+function freqPill(x){
+  const tpl = x.recurringTemplateId ? state.recurring.find(r=>r.id===x.recurringTemplateId) : null;
+  if(!tpl) return '';
+  return `<span class="pill">↻ ${esc(recurringLabel(tpl))}${tpl.fixed&&tpl.type==='expense'?' · Fixkosten':''}</span>`;
 }
 
 /* =========================
@@ -1243,6 +1341,8 @@ function renderDashboard(){
       <div class="herosub">IST-Stand, inkl. erwarteter Ein-/Ausgaben, abzüglich Rücklagen &amp; Sparziele</div>
     </div>
 
+    ${dashFixedHtml()}
+
     <div class="grid cards">
       <div class="card metric">
         <div class="label">IST-Stand</div>
@@ -1361,7 +1461,7 @@ function irregularExpensesHtml(ms){
   const irregular=rows=>rows
     .filter(x=>{
       const tpl=state.recurring.find(r=>r.id===x.recurringTemplateId);
-      return tpl && (tpl.recurrence==='quarterly' || tpl.recurrence==='yearly');
+      return tpl && (tpl.recurrence==='quarterly' || tpl.recurrence==='halfyearly' || tpl.recurrence==='yearly');
     })
     .sort((a,b)=>a.date.localeCompare(b.date));
 
@@ -1375,7 +1475,7 @@ function irregularExpensesHtml(ms){
       <div class="section-title">
         <h2>Unregelmäßige Ausgaben</h2>
       </div>
-      <div class="note">Vierteljährliche &amp; jährliche Posten – seltener als monatlich.</div>
+      <div class="note">Vierteljährliche, halbjährliche &amp; jährliche Posten – seltener als monatlich.</div>
 
       <div class="row-sub" style="margin:12px 0 6px;font-weight:700">Nächster Monat</div>
       ${nextMonthRows.length ? `<div class="list">${nextMonthRows.map(rowHtml).join('')}</div>` : `<div class="empty">Keine im nächsten Monat.</div>`}
@@ -1630,13 +1730,13 @@ function rowHtml(x){
     <div class="row ${x.type}">
       <div class="row-main">
         <div class="row-title"><span class="dot"></span>${esc(x.description||'Ohne Bezeichnung')}</div>
-        <div class="row-sub">${esc(fmtDate(x.date))} · ${catsHtml(x.categories)}</div>
+        <div class="row-sub">${esc(fmtDate(x.date))} · ${catsHtml(x.categories)} ${freqPill(x)}</div>
       </div>
       <div class="row-right">
         <div class="amount ${x.type==='income'?'positive':'negative'}">
           ${x.type==='income'?'+':'−'}${money(x.amount)}
         </div>
-        ${x.virtual ? `<div class="row-sub">wiederkehrend</div>` : ''}
+        ${x.virtual ? `<div class="row-sub">erwartet</div>` : ''}
       </div>
     </div>
   `;
@@ -1698,7 +1798,7 @@ function transactionRow(x){
         <div class="row-main">
           <div class="row-title">${x.type==='income'?'＋':'−'} ${esc(x.description||'Ohne Bezeichnung')}</div>
           <div class="row-sub">
-            ${esc(fmtDate(x.date))} · ${catsHtml(x.categories)}
+            ${esc(fmtDate(x.date))} · ${catsHtml(x.categories)} ${freqPill(x)}
             ${x.notes ? `<br>${esc(x.notes)}` : ''}
           </div>
         </div>
@@ -1923,18 +2023,40 @@ function deltaBadge(current,previous,goodWhenUp){
   return `<div class="sub" style="color:${color}">vs. Vorperiode: ${sign}${money(diff)} (${sign}${pct.toFixed(0)}%)</div>`;
 }
 
+/* Schlüssel einer Kategorie auf der gewählten Auswertungsebene (Kategorie oder Oberkategorie) */
+function levelKeyOfCat(cid){
+  return ui.analysisLevel==='parent' ? (parentOfCat(cid) || '__none__') : cid;
+}
+
+/* Anteilige Aufteilung: Ein Betrag mit mehreren Kategorien wird gleichmäßig verteilt, die Summe bleibt erhalten */
 function splitExpenseTotals(rows){
   const map={};
   for(const x of rows.filter(x=>x.type==='expense')){
-    const cats=(x.categories && x.categories.length) ? x.categories : ['__none__'];
-    const share=x.amount/cats.length;
-    for(const c of cats) map[c]=(map[c]||0)+share;
+    const cats=(x.categories && x.categories.length) ? x.categories : [];
+    if(!cats.length){ map['__none__']=(map['__none__']||0)+Number(x.amount); continue; }
+    const share=Number(x.amount)/cats.length;
+    for(const c of cats){
+      const k=levelKeyOfCat(c);
+      map[k]=(map[k]||0)+share;
+    }
   }
   return map;
 }
 
-function splitCatLabel(cid){
-  return cid==='__none__' ? 'Ohne Kategorie' : catName(cid);
+function splitCatLabel(key){
+  if(key==='__none__') return ui.analysisLevel==='parent' ? 'Ohne Oberkategorie' : 'Ohne Kategorie';
+  return ui.analysisLevel==='parent' ? parentName(key) : catName(key);
+}
+
+function levelColor(key){
+  if(key==='__none__') return '#999999';
+  return ui.analysisLevel==='parent' ? parentColorOf(key) : catColorOf(key);
+}
+
+function setAnalysisLevel(l){
+  ui.analysisLevel=l;
+  ui.analysisCats=[];
+  renderAnalysis();
 }
 
 function renderAnalysis(){
@@ -1964,8 +2086,13 @@ function renderAnalysis(){
 
   const catMap={};
   for(const x of filtered.filter(x=>x.type==='expense')){
-    for(const c of x.categories||[]) catMap[c]=(catMap[c]||0)+Number(x.amount);
+    const keys=new Set((x.categories||[]).map(levelKeyOfCat));
+    for(const k of keys) catMap[k]=(catMap[k]||0)+Number(x.amount);
   }
+  const isParentLevel = ui.analysisLevel==='parent';
+  const levelItems = isParentLevel
+    ? state.parents.map(p=>({id:p.id,name:p.name}))
+    : state.categories.map(c=>({id:c.id,name:c.name}));
 
   const cats=Object.entries(catMap).sort((a,b)=>b[1]-a[1]);
   const selected=ui.analysisCats.length ? cats.filter(x=>ui.analysisCats.includes(x[0])) : cats;
@@ -1993,6 +2120,11 @@ function renderAnalysis(){
       `).join('')}
     </div>
 
+    <div class="tabs">
+      <button class="tab ${!isParentLevel?'active':''}" onclick="setAnalysisLevel('cat')">Nach Kategorie</button>
+      <button class="tab ${isParentLevel?'active':''}" onclick="setAnalysisLevel('parent')">Nach Oberkategorie</button>
+    </div>
+
     <div class="card">
       <div class="toolbar">
         ${navigable ? `<button class="btn small secondary" onclick="analysisShift(-1)">‹</button>` : ''}
@@ -2015,9 +2147,10 @@ function renderAnalysis(){
       </div>
 
       <div style="margin-top:10px">
-        <div class="note">Mehrfachkategorien: Ein Betrag wird in jeder zugeordneten Kategorie vollständig berücksichtigt.</div>
+        <div class="note">${isParentLevel ? 'Mehrere Kategorien derselben Oberkategorie zählen einen Betrag nur einmal.' : 'Mehrfachkategorien: Ein Betrag wird in jeder zugeordneten Kategorie vollständig berücksichtigt.'}</div>
+        ${isParentLevel && !levelItems.length ? '<div class="note" style="margin-top:6px">Noch keine Oberkategorien angelegt (Verwaltung → Oberkategorien).</div>' : ''}
         <div class="chips" style="margin-top:7px">
-          ${state.categories.map(c=>`
+          ${levelItems.map(c=>`
             <button class="chip ${ui.analysisCats.includes(c.id)?'on':''}" onclick="toggleAnalysisCat('${c.id}')">${esc(c.name)}</button>
           `).join('')}
           <button class="chip" onclick="ui.analysisCats=[]; renderAnalysis()">Alle</button>
@@ -2051,11 +2184,11 @@ function renderAnalysis(){
 
     <div class="grid split" style="margin-top:12px">
       <div class="card">
-        <div class="section-title"><h2>Ausgaben nach Kategorie</h2></div>
+        <div class="section-title"><h2>Ausgaben nach ${isParentLevel?'Oberkategorie':'Kategorie'}</h2></div>
         ${selected.length ? selected.map(([c,v])=>`
           <div class="barrow">
-            <div class="barlabel">${esc(catName(c))}</div>
-            <div class="bar"><span style="width:${exp?Math.min(100,v/exp*100):0}%;background:${esc(catColorOf(c))}"></span></div>
+            <div class="barlabel">${esc(splitCatLabel(c))}</div>
+            <div class="bar"><span style="width:${exp?Math.min(100,v/exp*100):0}%;background:${esc(levelColor(c))}"></span></div>
             <div class="barvalue">${money(v)}</div>
           </div>
         `).join('') : `<div class="empty">Keine passenden Ausgaben.</div>`}
@@ -2063,12 +2196,12 @@ function renderAnalysis(){
 
       <div class="card">
         <div class="section-title"><h2>Anteile an Gesamtausgaben</h2></div>
-        <div class="note">Beträge mit mehreren Kategorien werden anteilig aufgeteilt – die Prozente ergeben zusammen 100%.</div>
+        <div class="note">Beträge mit mehreren ${isParentLevel?'Oberkategorien':'Kategorien'} werden anteilig aufgeteilt – die Prozente ergeben zusammen 100%.</div>
         ${splitSelected.length ? `<div class="chartbox" style="margin-top:8px"><canvas id="catChart"></canvas></div>` : `<div class="empty" style="margin-top:8px">Keine Daten.</div>`}
         ${splitSelected.length ? `<div class="list" style="margin-top:10px">
           ${splitSelected.map(([cid,v])=>`
             <div class="statline">
-              <span><span class="swatch" style="background:${esc(cid==='__none__'?'#999999':catColorOf(cid))}"></span>${esc(splitCatLabel(cid))}</span>
+              <span><span class="swatch" style="background:${esc(levelColor(cid))}"></span>${esc(splitCatLabel(cid))}</span>
               <strong>${(exp?v/exp*100:0).toFixed(1)}% · ${money(v)}</strong>
             </div>
           `).join('')}
@@ -2139,7 +2272,7 @@ function renderCatChart(entries,total){
 
   const labels=entries.map(([cid])=>splitCatLabel(cid));
   const values=entries.map(([,v])=>v);
-  const colors=entries.map(([cid])=> cid==='__none__' ? '#999999' : catColorOf(cid));
+  const colors=entries.map(([cid])=> levelColor(cid));
 
   catChartInstance=new Chart(c.getContext('2d'), {
     type:'pie',
@@ -2366,7 +2499,7 @@ function renderLists(){
           <div class="row">
             <div class="row-main clickable" onclick="openCategoryDetail('${c.id}')">
               <div class="row-title"><span class="swatch" style="background:${catColorOf(c.id)}"></span>${esc(c.name)}</div>
-              ${c.budget>0 ? `<div class="row-sub">Budget: ${money(c.budget)} / Monat</div>` : `<div class="row-sub">kein Budget gesetzt</div>`}
+              <div class="row-sub">${c.budget>0 ? 'Budget: '+money(c.budget)+' / Monat' : 'kein Budget gesetzt'}${c.parentId ? ' · '+esc(parentName(c.parentId)) : ''}</div>
             </div>
             <div class="toolbar">
               <button class="btn small secondary" onclick="openCategoryEditor('${c.id}')">Bearbeiten</button>
@@ -2375,6 +2508,35 @@ function renderLists(){
           </div>
         `).join('')}
       </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="section-title">
+        <div>
+          <h2>Oberkategorien</h2>
+          <div class="muted">Fasse Kategorien zusammen und werte sie gemeinsam aus.</div>
+        </div>
+        <button class="btn small" onclick="openParentEditor()">＋ Oberkategorie</button>
+      </div>
+      ${state.parents.length ? `
+        <div class="list">
+          ${state.parents.map(p=>{
+            const kids=state.categories.filter(c=>c.parentId===p.id);
+            return `
+              <div class="row">
+                <div class="row-main">
+                  <div class="row-title"><span class="swatch" style="background:${esc(parentColorOf(p.id))}"></span>${esc(p.name)}</div>
+                  <div class="row-sub">${kids.length ? esc(kids.map(c=>c.name).join(', ')) : 'noch keine Kategorien zugeordnet'}</div>
+                </div>
+                <div class="toolbar">
+                  <button class="btn small secondary" onclick="openParentEditor('${p.id}')">Bearbeiten</button>
+                  <button class="btn small danger" onclick="deleteParent('${p.id}')">Löschen</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : `<div class="empty">Noch keine Oberkategorien. Beispiel: „Mobilität" für Auto, Handy und Bahn.</div>`}
     </div>
 
     <div class="card" style="margin-top:12px">
@@ -2510,6 +2672,11 @@ function openTransaction(type='expense', tid=null, presetDate=null, favoriteId=n
   const selected=old?.categories || fav?.categories || [];
   const date=old?.date||presetDate||today();
 
+  const tplOfOld = old && old.recurringTemplateId ? state.recurring.find(r=>r.id===old.recurringTemplateId) : null;
+  const recShown = !!(old && old.recurrence && old.recurrence!=='once');
+  const tplEnd = tplOfOld?.endDate || '';
+  const tplFixed = tplOfOld ? !!tplOfOld.fixed : true;
+
   document.getElementById('modal').innerHTML=`
     <div class="modalhead">
       <h3>${old?'Buchung bearbeiten':(type==='income'?'Einnahme erfassen':'Ausgabe erfassen')}</h3>
@@ -2555,12 +2722,13 @@ function openTransaction(type='expense', tid=null, presetDate=null, favoriteId=n
 
         <div class="field">
           <label>Wiederholung</label>
-          <select name="recurrence">
+          <select name="recurrence" onchange="toggleRecOptions(this.value)">
             <option value="once" ${!old||old.recurrence==='once'?'selected':''}>einmalig</option>
             <option value="daily" ${old?.recurrence==='daily'?'selected':''}>täglich</option>
             <option value="weekly" ${old?.recurrence==='weekly'?'selected':''}>wöchentlich</option>
             <option value="monthly" ${old?.recurrence==='monthly'?'selected':''}>monatlich</option>
             <option value="quarterly" ${old?.recurrence==='quarterly'?'selected':''}>vierteljährlich</option>
+            <option value="halfyearly" ${old?.recurrence==='halfyearly'?'selected':''}>halbjährlich</option>
             <option value="yearly" ${old?.recurrence==='yearly'?'selected':''}>jährlich</option>
           </select>
         </div>
@@ -2575,6 +2743,19 @@ function openTransaction(type='expense', tid=null, presetDate=null, favoriteId=n
           </select>
         </div>
 
+        <div class="field full" id="recOptions" style="display:${recShown?'block':'none'}">
+          <div class="formgrid">
+            <div class="field">
+              <label>Enddatum (letzte Abbuchung, optional)</label>
+              <input name="endDate" type="date" value="${esc(tplEnd)}">
+            </div>
+            <div class="field">
+              <label>&nbsp;</label>
+              <label class="check"><input type="checkbox" name="fixed" ${tplFixed?'checked':''}> Als Fixkosten markieren</label>
+            </div>
+          </div>
+        </div>
+
         <div class="field full">
           <label>Notizen</label>
           <textarea name="notes" placeholder="Wichtige Zusatzinformationen …">${esc(old?.notes||'')}</textarea>
@@ -2582,7 +2763,7 @@ function openTransaction(type='expense', tid=null, presetDate=null, favoriteId=n
       </div>
 
       <div class="note" style="margin-top:10px">
-        Bei einer Wiederholung wird zusätzlich eine Vorlage angelegt bzw. aktualisiert. Die heutige Buchung bleibt eine echte Buchung.
+        Bei einer Wiederholung wird zusätzlich ein wiederkehrender Posten angelegt bzw. aktualisiert. Die Buchung selbst bleibt eine echte Buchung.
       </div>
 
       <div class="actions">
@@ -2614,7 +2795,15 @@ function applyTemplate(rid){
 
   if(f.recurrence){
     f.recurrence.value=r.recurrence==='manual' ? 'once' : r.recurrence;
+    toggleRecOptions(f.recurrence.value);
   }
+  if(f.endDate) f.endDate.value=r.endDate||'';
+  if(f.fixed) f.fixed.checked=!!r.fixed;
+}
+
+function toggleRecOptions(val){
+  const box=document.getElementById('recOptions');
+  if(box) box.style.display = (val && val!=='once') ? 'block' : 'none';
 }
 
 function applyFavoriteToForm(fav){
@@ -2652,6 +2841,13 @@ function saveTransaction(ev,type,tid){
     return false;
   }
 
+  const endDate = r!=='once' ? (fd.get('endDate')||'') : '';
+  const fixedFlag = r!=='once' ? fd.has('fixed') : false;
+  if(endDate && endDate<obj.date){
+    alert('Das Enddatum darf nicht vor dem Buchungsdatum liegen.');
+    return false;
+  }
+
   if(tid){
     const i=state.transactions.findIndex(x=>x.id===tid);
     if(i>=0) state.transactions[i]=Object.assign({}, state.transactions[i], obj);
@@ -2664,19 +2860,21 @@ function saveTransaction(ev,type,tid){
 
     if(existing){
       Object.assign(existing, {
-        type:obj.type, name:obj.description, categories:obj.categories, notes:obj.notes
+        type:obj.type, name:obj.description, categories:obj.categories, notes:obj.notes,
+        recurrence:r, endDate, fixed:fixedFlag
       });
-      if(Math.round(amountAt(existing,today())*100)!==Math.round(obj.amount*100)){
-        existing.amountHistory=[...(existing.amountHistory||[]), {amount:obj.amount, validFrom:obj.date}]
-          .sort((a,b)=>a.validFrom.localeCompare(b.validFrom));
-        existing.amount=obj.amount;
+      /* Betrag der Vorlage nur anpassen, wenn die Buchung in der aktuellsten Preisphase liegt
+         (so werden spätere, bereits geplante Betragsänderungen nicht versehentlich überschrieben) */
+      const lastFrom=(existing.amountHistory||[]).reduce((m,h)=>h.validFrom>m?h.validFrom:m, existing.startDate);
+      if(obj.date>=lastFrom && Math.round(amountAt(existing,obj.date)*100)!==Math.round(obj.amount*100)){
+        setRecurringAmountFrom(existing, obj.amount, obj.date);
       }
     }else{
       const tpl={
         id:id(), type:obj.type, name:obj.description, amount:obj.amount,
         amountHistory:[{amount:obj.amount, validFrom:obj.date}],
-        startDate:obj.date, recurrence:r, categories:obj.categories, notes:obj.notes,
-        fixed:false, active:true, annualOccurrences:0
+        startDate:obj.date, endDate, recurrence:r, categories:obj.categories, notes:obj.notes,
+        fixed:fixedFlag, active:true, annualOccurrences:0
       };
       state.recurring.push(tpl);
       obj.recurringTemplateId=tpl.id;
@@ -2787,6 +2985,14 @@ function openCategoryEditor(cid=null){
           <span class="note">Leer lassen für kein Budget.</span>
         </div>
         <div class="field full">
+          <label>Oberkategorie (optional)</label>
+          <select name="parentId">
+            <option value="">– keine –</option>
+            ${state.parents.map(p=>`<option value="${p.id}" ${c?.parentId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          ${state.parents.length ? '' : '<span class="note">Oberkategorien legst du unter Verwaltung → Oberkategorien an.</span>'}
+        </div>
+        <div class="field full">
           <label>Farbe</label>
           <input name="color" type="color" value="${esc(defaultColor)}">
           <span class="note">Wird bei Pills, Budget-Balken und im Diagramm verwendet.</span>
@@ -2807,18 +3013,20 @@ function saveCategory(ev,cid){
   const name=String(fd.get('name')).trim();
   const budget=Number(fd.get('budget'))||0;
   const color=String(fd.get('color')||'');
+  const parentId=String(fd.get('parentId')||'');
 
   if(!name){ alert('Bitte einen Namen angeben.'); return false; }
 
+  if(state.categories.some(c=>c.id!==cid && c.name.trim().toLowerCase()===name.toLowerCase())){
+    alert('Diese Kategorie gibt es bereits.');
+    return false;
+  }
+
   if(cid){
     const c=state.categories.find(x=>x.id===cid);
-    if(c){ c.name=name; c.budget=budget; c.color=color; }
+    if(c){ c.name=name; c.budget=budget; c.color=color; c.parentId=parentId; }
   }else{
-    if(state.categories.some(c=>c.name.toLowerCase()===name.toLowerCase())){
-      alert('Diese Kategorie gibt es bereits.');
-      return false;
-    }
-    state.categories.push({id:id(), name, budget, color});
+    state.categories.push({id:id(), name, budget, color, parentId});
   }
 
   save();
@@ -3376,7 +3584,7 @@ function editRecurring(rid=null){
   document.getElementById('modal').innerHTML=`
     <div class="modalhead">
       <h3>${r?'Posten bearbeiten':'Wiederkehrenden Posten anlegen'}</h3>
-      <button class="close" onclick="openRecurring()">✕</button>
+      <button class="close" onclick="recurringDone()">✕</button>
     </div>
 
     ${dueNote ? `<p class="note" style="margin-bottom:12px">${dueNote}</p>` : ''}
@@ -3420,6 +3628,7 @@ function editRecurring(rid=null){
             <option value="weekly" ${r?.recurrence==='weekly'?'selected':''}>wöchentlich</option>
             <option value="monthly" ${r?.recurrence==='monthly'?'selected':''}>monatlich</option>
             <option value="quarterly" ${r?.recurrence==='quarterly'?'selected':''}>vierteljährlich</option>
+            <option value="halfyearly" ${r?.recurrence==='halfyearly'?'selected':''}>halbjährlich</option>
             <option value="yearly" ${r?.recurrence==='yearly'?'selected':''}>jährlich</option>
             <option value="manual" ${r?.recurrence==='manual'?'selected':''}>unregelmäßig / manuell</option>
           </select>
@@ -3450,14 +3659,14 @@ function editRecurring(rid=null){
 
         <div class="field full">
           <label class="check">
-            <input type="checkbox" name="fixed" ${r?.fixed?'checked':''}>
-            Als festen Posten analysieren (Festkosten-Auswertung)
+            <input type="checkbox" name="fixed" ${(r ? r.fixed : true)?'checked':''}>
+            Fixkosten – in der Fixkosten-Übersicht und auf der Startseite berücksichtigen
           </label>
         </div>
       </div>
 
       <div class="actions">
-        <button type="button" class="btn secondary" onclick="openRecurring()">Abbrechen</button>
+        <button type="button" class="btn secondary" onclick="recurringDone()">Abbrechen</button>
         <button class="btn">Speichern</button>
       </div>
     </form>
@@ -3556,12 +3765,13 @@ function finalizeRecurringSave(obj,rid,effectiveDate){
 
   if(existing){
     Object.assign(existing, obj);
+    existing.amount=amountAt(existing,today());
   }else{
     state.recurring.push(obj);
   }
 
   save();
-  openRecurring();
+  recurringDone();
 }
 
 function deleteRecurring(rid){
@@ -3571,6 +3781,7 @@ function deleteRecurring(rid){
   state.transactions.forEach(t=>{ if(t.recurringTemplateId===rid) t.recurringTemplateId=null; });
 
   save();
+  render();
   openRecurring();
 }
 
@@ -3739,6 +3950,572 @@ window.addEventListener('keydown', e=>{
    START
 ========================= */
 
+/* =========================
+   OBERKATEGORIE-HELFER
+========================= */
+
+function openParentEditor(pid=null){
+  const p=pid ? state.parents.find(x=>x.id===pid) : null;
+  const defColor = p ? parentColorOf(pid) : autoColorFor(state.parents.length+3);
+
+  document.getElementById('modal').innerHTML=`
+    <div class="modalhead">
+      <h3>${p?'Oberkategorie bearbeiten':'Neue Oberkategorie'}</h3>
+      <button class="close" onclick="closeModal()">✕</button>
+    </div>
+    <form onsubmit="return saveParent(event,'${pid||''}')">
+      <div class="formgrid">
+        <div class="field full">
+          <label>Name</label>
+          <input name="name" required maxlength="40" value="${esc(p?.name||'')}" placeholder="z. B. Mobilität">
+        </div>
+        <div class="field full">
+          <label>Farbe</label>
+          <input name="color" type="color" value="${esc(defColor)}">
+        </div>
+        <div class="field full">
+          <label>Zugeordnete Kategorien</label>
+          <div class="checkgrid">
+            ${state.categories.map(c=>`
+              <label class="check">
+                <input type="checkbox" name="cat" value="${c.id}" ${(p && c.parentId===p.id)?'checked':''}>
+                ${esc(c.name)}${(c.parentId && (!p || c.parentId!==p.id)) ? ' <span class="muted">('+esc(parentName(c.parentId))+')</span>' : ''}
+              </label>
+            `).join('')}
+          </div>
+          <span class="note">Eine Kategorie gehört zu höchstens einer Oberkategorie. Ein Haken verschiebt sie hierher.</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn secondary" onclick="closeModal()">Abbrechen</button>
+        <button class="btn" type="submit">Speichern</button>
+      </div>
+    </form>
+  `;
+  showModal();
+}
+
+function saveParent(ev,pid){
+  ev.preventDefault();
+  const fd=new FormData(ev.target);
+  const name=String(fd.get('name')).trim();
+  const color=String(fd.get('color')||'');
+  const checked=fd.getAll('cat');
+
+  if(!name){ alert('Bitte einen Namen angeben.'); return false; }
+  if(state.parents.some(p=>p.id!==pid && p.name.trim().toLowerCase()===name.toLowerCase())){
+    alert('Diese Oberkategorie gibt es bereits.');
+    return false;
+  }
+
+  let targetId=pid;
+  if(pid){
+    const p=state.parents.find(x=>x.id===pid);
+    if(p){ p.name=name; p.color=color; }
+  }else{
+    targetId=id();
+    state.parents.push({id:targetId, name, color});
+  }
+
+  for(const c of state.categories){
+    if(checked.includes(c.id)) c.parentId=targetId;
+    else if(c.parentId===targetId) c.parentId='';
+  }
+
+  save();
+  closeModal();
+  render();
+  return false;
+}
+
+function deleteParent(pid){
+  const p=state.parents.find(x=>x.id===pid);
+  if(!p) return;
+  if(!confirm(`Oberkategorie „${p.name}" löschen? Die zugeordneten Kategorien bleiben erhalten, verlieren aber die Zuordnung.`)) return;
+
+  state.parents=state.parents.filter(x=>x.id!==pid);
+  state.categories.forEach(c=>{ if(c.parentId===pid) c.parentId=''; });
+  if(ui.analysisLevel==='parent') ui.analysisCats=ui.analysisCats.filter(x=>x!==pid);
+
+  save();
+  render();
+}
+
+function parentOfCat(cid){
+  const c=state.categories.find(x=>x.id===cid);
+  return c && c.parentId ? c.parentId : '';
+}
+
+function parentName(pid){
+  return state.parents.find(p=>p.id===pid)?.name || 'Oberkategorie';
+}
+
+function parentColorOf(pid){
+  const idx=state.parents.findIndex(p=>p.id===pid);
+  if(idx<0) return '#999999';
+  const p=state.parents[idx];
+  return (p.color && p.color.trim()) ? p.color : autoColorFor(idx+3);
+}
+
+/* =========================
+   FIXKOSTEN (Gesamtansicht)
+========================= */
+
+function setFixLevel(l){ ui.fixLevel=l; saveUiPrefs(); renderFixed(); }
+
+function fixGroupKey(r,level){
+  const primary=(r.categories||[])[0] || '';
+  if(level==='parent'){
+    const pid=primary ? parentOfCat(primary) : '';
+    return pid || '__none__';
+  }
+  if(primary) return primary;
+  const sons=state.categories.find(c=>c.name.trim().toLowerCase()==='sonstiges');
+  return sons ? sons.id : '__none__';
+}
+
+function fixGroupLabel(key,level){
+  if(key==='__none__') return level==='parent' ? 'Ohne Oberkategorie' : 'Ohne Kategorie';
+  return level==='parent' ? parentName(key) : catName(key);
+}
+
+function fixGroupColor(key,level){
+  if(key==='__none__') return '#999999';
+  return level==='parent' ? parentColorOf(key) : catColorOf(key);
+}
+
+function fixRow(r){
+  const t=today();
+  const next=nextOccurrenceDate(r,t);
+  const amt=amountAt(r,t);
+  const notStarted=r.startDate>t;
+  const monthly=monthlyEquivalent(r);
+  const sub=[recurringLabel(r)];
+  if(notStarted) sub.push('startet '+fmtDate(r.startDate));
+  else if(next) sub.push('nächste: '+fmtDate(next));
+  if(r.endDate) sub.push('endet '+fmtDate(r.endDate));
+  const others=(r.categories||[]).slice(1).map(catName);
+
+  return `
+    <div class="row ${notStarted?'dimmed':''}">
+      <div class="row-main clickable" onclick="editRecurring('${r.id}')">
+        <div class="row-title">${esc(r.name)}</div>
+        <div class="row-sub">${esc(sub.join(' · '))}</div>
+        ${others.length ? `<div class="row-sub">auch: ${esc(others.join(', '))}</div>` : ''}
+      </div>
+      <div class="row-right">
+        <button class="amountchip" onclick="openFixAmountEdit('${r.id}')" title="Betrag anpassen">${money(amt)} ✎</button>
+        ${r.recurrence!=='monthly' ? `<div class="row-sub">≈ ${money(monthly)}/Monat</div>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderFixed(){
+  const el=document.getElementById('page-fixed');
+  if(!el) return;
+
+  const t=today();
+  const ms=startMonth(t), me=endMonth(t);
+  const ns=addMonths(ms,1), ne=endMonth(ns);
+  const level=ui.fixLevel || 'cat';
+
+  const all=fixedExpenseTemplates();
+  const running=all.filter(r=>!(r.endDate && r.endDate<t));
+  const ended=all.filter(r=>r.endDate && r.endDate<t);
+  const notFixed=state.recurring.filter(r=>r.type==='expense' && !r.fixed && r.active!==false && !(r.endDate && r.endDate<t));
+
+  const avg=fixedAvgMonthly();
+  const cur=fixedDueBetween(ms,me);
+  const nxt=fixedDueBetween(ns,ne);
+  const incAvg=fixedIncomeAvgMonthly();
+  const hasManual=running.some(r=>r.recurrence==='manual');
+  const activeCount=state.recurring.filter(isFixedExpenseActive).length;
+
+  const groups={};
+  for(const r of running){
+    const k=fixGroupKey(r,level);
+    (groups[k]=groups[k]||[]).push(r);
+  }
+  const groupAvg=k=>sum((groups[k]||[]).filter(isFixedExpenseActive), monthlyEquivalent);
+
+  const preferred=[];
+  if(level==='cat'){
+    for(const nm of ['auto','wohnen','handy','sonstiges']){
+      const c=state.categories.find(x=>x.name.trim().toLowerCase()===nm);
+      if(c) preferred.push(c.id);
+    }
+  }
+  const rest=Object.keys(groups).filter(k=>!preferred.includes(k)).sort((a,b)=>groupAvg(b)-groupAvg(a));
+  const order=[...preferred,...rest];
+
+  el.innerHTML=`
+    <div class="section-title">
+      <div>
+        <h2>Fixkosten</h2>
+        <div class="muted">Alle laufenden Fixkosten auf einen Blick</div>
+      </div>
+      <button class="btn small" onclick="editRecurring()">＋ Fixposten</button>
+    </div>
+
+    <div class="hero">
+      <div class="herotop"><span>Fixkosten · Ø pro Monat</span></div>
+      <div class="heroval">${money(avg)}</div>
+      <div class="herosub">≙ ${money(avg*12)} pro Jahr · ${activeCount} laufende Posten${incAvg>0?` · feste Einnahmen Ø ${money(incAvg)}`:''}</div>
+    </div>
+
+    <div class="fixgrid">
+      <div class="fixstat"><div class="l">${esc(monthName(t))} (laufender Monat)</div><div class="v">${money(cur)}</div></div>
+      <div class="fixstat"><div class="l">${esc(monthName(ns))} (kommender Monat)</div><div class="v">${money(nxt)}</div></div>
+    </div>
+
+    <div class="tabs" style="margin-top:14px">
+      <button class="tab ${level==='cat'?'active':''}" onclick="setFixLevel('cat')">Nach Kategorie</button>
+      <button class="tab ${level==='parent'?'active':''}" onclick="setFixLevel('parent')">Nach Oberkategorie</button>
+    </div>
+
+    ${order.length ? order.map(k=>{
+      const items=(groups[k]||[]).slice().sort((a,b)=>monthlyEquivalent(b)-monthlyEquivalent(a));
+      return `
+        <div class="card fixgroup">
+          <div class="fixgrouphead">
+            <span class="t"><span class="swatch" style="background:${esc(fixGroupColor(k,level))}"></span>${esc(fixGroupLabel(k,level))}</span>
+            <span class="s">Ø ${money(groupAvg(k))}/Monat<br>${items.length} Posten</span>
+          </div>
+          ${items.length ? `<div class="list">${items.map(fixRow).join('')}</div>` : `<div class="empty">Noch keine Fixkosten in dieser Kategorie.</div>`}
+        </div>
+      `;
+    }).join('') : `<div class="empty" style="margin-top:12px">Noch keine Fixkosten angelegt.<br>Mit „＋ Fixposten" starten oder unten vorhandene Posten markieren.</div>`}
+
+    ${notFixed.length ? `
+      <div class="card fixgroup">
+        <div class="fixgrouphead"><span class="t">Nicht als Fixkosten markiert</span><span class="s">${notFixed.length} Posten</span></div>
+        <div class="list">
+          ${notFixed.map(r=>`
+            <div class="row">
+              <div class="row-main clickable" onclick="editRecurring('${r.id}')">
+                <div class="row-title">${esc(r.name)}</div>
+                <div class="row-sub">${esc(recurringLabel(r))} · ${money(amountAt(r,t))}</div>
+              </div>
+              <button class="btn small secondary" onclick="setRecurringFixed('${r.id}',true)">Als Fixkosten</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    ${ended.length ? `
+      <div class="card fixgroup">
+        <div class="fixgrouphead"><span class="t">Beendete Fixkosten</span><span class="s">zählen nicht mehr mit</span></div>
+        <div class="list">
+          ${ended.map(r=>`
+            <div class="row dimmed">
+              <div class="row-main clickable" onclick="editRecurring('${r.id}')">
+                <div class="row-title">${esc(r.name)}</div>
+                <div class="row-sub">${esc(recurringLabel(r))} · letzte Abbuchung ${esc(fmtDate(r.endDate))}</div>
+              </div>
+              <strong>${money(amountAt(r,r.endDate))}</strong>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    <button class="btn secondary" style="width:100%;margin-top:12px" onclick="openRecurring()">Alle wiederkehrenden Posten verwalten</button>
+
+    <p class="note" style="margin-top:12px">
+      Der Durchschnitt rechnet Posten, die nicht monatlich fällig sind, anteilig auf den Monat um (vierteljährlich ÷ 3, halbjährlich ÷ 6, jährlich ÷ 12).
+      Die Monatsbeträge oben zeigen dagegen, was tatsächlich in diesem Monat abgebucht wird.
+      Bei mehreren Kategorien zählt die erste.
+      ${hasManual ? 'Unregelmäßige Posten ohne festen Termin fließen nur in den Durchschnitt ein.' : ''}
+    </p>
+  `;
+}
+
+function openFixAmountEdit(rid){
+  const r=state.recurring.find(x=>x.id===rid);
+  if(!r) return;
+  const cur=amountAt(r,today());
+
+  document.getElementById('modal').innerHTML=`
+    <div class="modalhead">
+      <h3>Betrag anpassen</h3>
+      <button class="close" onclick="closeModal()">✕</button>
+    </div>
+    <p class="note" style="margin-bottom:12px">„${esc(r.name)}" · ${esc(recurringLabel(r))} · aktuell ${money(cur)}</p>
+    <form onsubmit="return saveFixAmount(event,'${rid}')">
+      <div class="formgrid">
+        <div class="field">
+          <label>Neuer Betrag (€)</label>
+          <input name="amount" type="number" step="0.01" min="0.01" required value="${esc(cur)}">
+        </div>
+        <div class="field">
+          <label>Gültig ab</label>
+          <input name="effDate" type="date" required value="${esc(today())}">
+        </div>
+      </div>
+      <p class="note" style="margin-top:10px">Bis zu diesem Datum gilt weiterhin der bisherige Betrag, danach automatisch der neue.</p>
+      <div class="actions">
+        <button type="button" class="btn secondary" onclick="closeModal()">Abbrechen</button>
+        <button class="btn" type="submit">Speichern</button>
+      </div>
+    </form>
+  `;
+  showModal();
+  document.querySelector('#modal input[name="amount"]')?.focus();
+}
+
+function setRecurringAmountFrom(r,amount,effDate){
+  let history=(r.amountHistory && r.amountHistory.length) ? [...r.amountHistory] : [{amount:r.amount, validFrom:r.startDate}];
+  history=history.filter(h=>h.validFrom<effDate);
+  history.push({amount, validFrom:effDate});
+  history.sort((a,b)=>a.validFrom.localeCompare(b.validFrom));
+  r.amountHistory=history;
+  r.amount=amountAt(r,today());
+}
+
+function saveFixAmount(ev,rid){
+  ev.preventDefault();
+  const r=state.recurring.find(x=>x.id===rid);
+  if(!r) return false;
+  const fd=new FormData(ev.target);
+  const amount=Math.round(Number(fd.get('amount'))*100)/100;
+  const eff=fd.get('effDate');
+
+  if(!amount || amount<=0 || !eff){ alert('Bitte Betrag und Datum prüfen.'); return false; }
+
+  if(Math.round(amountAt(r,eff)*100)!==Math.round(amount*100)){
+    setRecurringAmountFrom(r,amount,eff);
+    save();
+  }
+  closeModal();
+  render();
+  return false;
+}
+
+function setRecurringFixed(rid,flag){
+  const r=state.recurring.find(x=>x.id===rid);
+  if(!r) return;
+  r.fixed=!!flag;
+  save();
+  render();
+  showUndoToast(flag?'Als Fixkosten markiert.':'Fixkosten-Markierung entfernt.', ()=>{ r.fixed=!flag; });
+}
+
+function recurringDone(){
+  render();
+  if(ui.page==='fixed') closeModal(); else openRecurring();
+}
+
+function dashFixedHtml(){
+  const t=today();
+  const ms=startMonth(t), me=endMonth(t);
+  const ns=addMonths(ms,1), ne=endMonth(ns);
+  const running=fixedExpenseTemplates().filter(r=>!(r.endDate && r.endDate<t));
+
+  if(!running.length){
+    return `
+      <div class="card dashfix" onclick="showPage('fixed')">
+        <div class="goaltop"><span class="goalname">Fixkosten</span><span class="goalpct">Einrichten ›</span></div>
+        <div class="row-sub">Noch keine Fixkosten markiert – hier tippen, um sie anzulegen.</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card dashfix" onclick="showPage('fixed')">
+      <div class="goaltop"><span class="goalname">Fixkosten</span><span class="goalpct">Details ›</span></div>
+      <div class="big">${money(fixedAvgMonthly())}<span style="font-size:12px;font-weight:650;color:var(--muted)"> Ø pro Monat</span></div>
+      <div class="fixgrid" style="margin-top:10px">
+        <div class="fixstat"><div class="l">${esc(monthName(t))} (laufend)</div><div class="v">${money(fixedDueBetween(ms,me))}</div></div>
+        <div class="fixstat"><div class="l">${esc(monthName(ns))}</div><div class="v">${money(fixedDueBetween(ns,ne))}</div></div>
+      </div>
+    </div>
+  `;
+}
+
+
+/* =========================
+   GLOBALE SUCHE
+========================= */
+
+function openSearch(){
+  document.getElementById('modal').innerHTML=`
+    <div class="modalhead">
+      <h3>Suche</h3>
+      <button class="close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="searchbar">
+      <input id="globalSearch" type="search" class="inputlike" placeholder="Beschreibung, Notiz, Kategorie, Betrag, Datum …" value="${esc(ui.searchQuery||'')}" oninput="runSearch()">
+    </div>
+    <div id="searchResults"></div>
+  `;
+  showModal();
+  runSearch();
+  const inp=document.getElementById('globalSearch');
+  if(inp && inp.focus) inp.focus();
+}
+
+function numSearchText(n){
+  const v=Number(n)||0;
+  return [String(v), v.toFixed(2), v.toFixed(2).replace('.',','), String(v).replace('.',',')].join(' ');
+}
+
+function catSearchText(ids){
+  return (ids||[]).map(cid=>{
+    const pid=parentOfCat(cid);
+    return catName(cid)+' '+(pid?parentName(pid):'');
+  }).join(' ');
+}
+
+function searchRowHtml(onclick,title,sub,right,dim){
+  return `
+    <div class="row ${onclick?'clickable':''} ${dim?'dimmed':''}" ${onclick?`onclick="${onclick}"`:''}>
+      <div class="row-main">
+        <div class="row-title">${title}</div>
+        <div class="row-sub">${sub}</div>
+      </div>
+      <div class="row-right">${right}</div>
+    </div>
+  `;
+}
+
+function runSearch(){
+  const inp=document.getElementById('globalSearch');
+  const box=document.getElementById('searchResults');
+  if(!box) return;
+
+  const raw=inp ? String(inp.value||'') : '';
+  ui.searchQuery=raw;
+  const q=raw.trim().toLowerCase();
+
+  if(!q){
+    box.innerHTML=`<div class="empty">Tippe, um in allen Buchungen, wiederkehrenden Posten, Rücklagen, Sparzielen und Sonderkonten zu suchen.</div>`;
+    return;
+  }
+
+  const tokens=q.split(/\s+/).filter(Boolean);
+  const match=hay=>{ const h=String(hay).toLowerCase(); return tokens.every(t=>h.includes(t)); };
+  const LIMIT=80;
+
+  const tx=state.transactions.filter(x=>{
+    const tpl=x.recurringTemplateId ? state.recurring.find(r=>r.id===x.recurringTemplateId) : null;
+    return match([
+      x.description, x.notes, x.date, fmtDate(x.date), catSearchText(x.categories),
+      x.type==='income'?'einnahme':'ausgabe', numSearchText(x.amount),
+      tpl?recurringLabel(tpl):'', tpl&&tpl.fixed?'fixkosten fest':''
+    ].join(' '));
+  }).sort((a,b)=>b.date.localeCompare(a.date));
+
+  const rec=state.recurring.filter(r=>match([
+    r.name, r.notes, catSearchText(r.categories), recurringLabel(r),
+    r.type==='income'?'einnahme':'ausgabe', r.fixed?'fixkosten fest':'', numSearchText(amountAt(r,today())),
+    r.startDate, fmtDate(r.startDate), r.endDate||''
+  ].join(' ')));
+
+  const res=state.reserveEntries.filter(e=>{
+    const r=state.reserves.find(x=>x.id===e.reserveId);
+    return match(['rücklage', r?r.name:'', e.note, e.date, fmtDate(e.date), numSearchText(e.amount)].join(' '));
+  }).sort((a,b)=>b.date.localeCompare(a.date));
+
+  const goalHits=[];
+  for(const g of state.goals){
+    for(const h of g.history){
+      if(match(['sparziel', g.name, h.note, h.date, fmtDate(h.date), numSearchText(h.amount)].join(' '))){
+        goalHits.push({g,h});
+      }
+    }
+  }
+  goalHits.sort((a,b)=>b.h.date.localeCompare(a.h.date));
+
+  const specHits=[];
+  const activeId=state.settings.activeSpecialAccountId;
+  for(const sa of state.specialAccounts){
+    for(const t of sa.transactions){
+      if(match(['sonderkonto', sa.name, t.note, t.date, fmtDate(t.date), numSearchText(t.amount), t.type==='income'?'einzahlung':'ausgabe'].join(' '))){
+        specHits.push({sa,t});
+      }
+    }
+  }
+  specHits.sort((a,b)=>b.t.date.localeCompare(a.t.date));
+
+  const total=tx.length+rec.length+res.length+goalHits.length+specHits.length;
+  if(!total){
+    box.innerHTML=`<div class="empty">Keine Treffer für „${esc(raw.trim())}".</div>`;
+    return;
+  }
+
+  const incSum=sum(tx.filter(x=>x.type==='income'),x=>x.amount);
+  const expSum=sum(tx.filter(x=>x.type==='expense'),x=>x.amount);
+  let html=`<p class="note">${total} Treffer${tx.length?` · Buchungen: Einnahmen ${money(incSum)} · Ausgaben ${money(expSum)}`:''}</p>`;
+
+  if(tx.length){
+    html+=`<div class="searchgroup">Buchungen (${tx.length})</div><div class="list">`;
+    html+=tx.slice(0,LIMIT).map(x=>searchRowHtml(
+      `openTransaction('${x.type}','${x.id}')`,
+      `${x.type==='income'?'＋':'−'} ${esc(x.description||'Ohne Bezeichnung')}`,
+      `${esc(fmtDate(x.date))} · ${catsHtml(x.categories)} ${freqPill(x)}${x.notes?`<br>${esc(x.notes)}`:''}`,
+      `<div class="amount ${x.type==='income'?'positive':'negative'}">${x.type==='income'?'+':'−'}${money(x.amount)}</div>`
+    )).join('');
+    html+=`</div>`;
+    if(tx.length>LIMIT) html+=`<p class="note">+ ${tx.length-LIMIT} weitere Treffer – Suche verfeinern.</p>`;
+  }
+
+  if(rec.length){
+    html+=`<div class="searchgroup">Wiederkehrende Posten (${rec.length})</div><div class="list">`;
+    html+=rec.map(r=>searchRowHtml(
+      `editRecurring('${r.id}')`,
+      esc(r.name),
+      `${esc(recurringLabel(r))}${r.fixed?' · Fixkosten':''} · ${catsHtml(r.categories)}`,
+      `<strong>${money(amountAt(r,today()))}</strong>`
+    )).join('');
+    html+=`</div>`;
+  }
+
+  if(res.length){
+    html+=`<div class="searchgroup">Rücklagen-Bewegungen (${res.length})</div><div class="list">`;
+    html+=res.slice(0,LIMIT).map(e=>{
+      const r=state.reserves.find(x=>x.id===e.reserveId);
+      return searchRowHtml(
+        `editReserveEntry('${e.id}')`,
+        `${e.kind==='in'?'＋':'－'} Rücklage: ${esc(r?r.name:'gelöscht')}`,
+        `${esc(fmtDate(e.date))}${e.note?' · '+esc(e.note):''}`,
+        `<div class="amount" style="color:var(--accent)">${e.kind==='in'?'+':'−'}${money(e.amount)}</div>`
+      );
+    }).join('');
+    html+=`</div>`;
+  }
+
+  if(goalHits.length){
+    html+=`<div class="searchgroup">Sparziel-Bewegungen (${goalHits.length})</div><div class="list">`;
+    html+=goalHits.slice(0,LIMIT).map(({g,h})=>searchRowHtml(
+      `editGoalHistoryEntry('${g.id}','${h.id}')`,
+      `${h.kind==='in'?'＋':'－'} ${esc(g.name)}`,
+      `${esc(fmtDate(h.date))}${h.note?' · '+esc(h.note):''}`,
+      `<div class="amount">${h.kind==='in'?'+':'−'}${money(h.amount)}</div>`
+    )).join('');
+    html+=`</div>`;
+  }
+
+  if(specHits.length){
+    html+=`<div class="searchgroup">Sonderkonten (${specHits.length})</div><div class="list">`;
+    html+=specHits.slice(0,LIMIT).map(({sa,t})=>{
+      const active=sa.id===activeId;
+      return searchRowHtml(
+        active ? `openSpecialTransaction('${t.type}','${t.id}')` : '',
+        `${t.type==='income'?'＋':'−'} ${esc(sa.name)}${t.note?' · '+esc(t.note):''}`,
+        `${esc(fmtDate(t.date))}${active?'':' · Sonderkonto nicht aktiv'}`,
+        `<div class="amount ${t.type==='income'?'positive':'negative'}">${t.type==='income'?'+':'−'}${money(t.amount)}</div>`,
+        !active
+      );
+    }).join('');
+    html+=`</div>`;
+  }
+
+  box.innerHTML=html;
+}
+
+if(migrationDirty) save();
 applyTheme();
 render();
 
